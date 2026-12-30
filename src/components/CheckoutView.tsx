@@ -8,7 +8,7 @@ import {
   SERVICE_FEE_DINE_IN,
 } from '../lib/constants.ts';
 import { formatCustomizationSummary } from './CartDrawer.tsx';
-import { authFetch } from '../lib/firebase.ts';
+import { createLocalOrder } from '../lib/localStore.ts';
 
 interface CheckoutViewProps {
   items: CartItem[];
@@ -84,38 +84,33 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
 
     setSubmitting(true);
     try {
-      const res = await authFetch('/api/orders', {
-        method: 'POST',
-        body: JSON.stringify({
-          customerName: customerName.trim(),
-          customerEmail: customerEmail.trim(),
-          customerPhone: customerPhone.trim(),
-          orderType,
-          tableNumber: tableNumber.trim(),
-          shippingAddress: shippingAddress.trim(),
-          shippingCity: shippingCity.trim(),
-          shippingPostalCode: shippingPostalCode.trim(),
-          shippingNotes: shippingNotes.trim(),
-          paymentMethod,
-          promoCode: discountAmount > 0 ? promoCode : '',
-          items: items.map((it) => ({
-            productId: it.productId ?? null,
-            bundleId: it.bundleId ?? null,
-            qty: it.qty,
-            customizationText: formatCustomizationSummary(it),
-            addonIds: it.addons.map((a) => a.id),
-            note: it.note,
-          })),
-        }),
+      const result = createLocalOrder({
+        customerName: customerName.trim(),
+        customerEmail: customerEmail.trim(),
+        customerPhone: customerPhone.trim(),
+        orderType,
+        tableNumber: tableNumber.trim(),
+        shippingAddress: shippingAddress.trim(),
+        shippingCity: shippingCity.trim(),
+        shippingPostalCode: shippingPostalCode.trim(),
+        shippingNotes: shippingNotes.trim(),
+        paymentMethod,
+        promoCode: discountAmount > 0 ? promoCode : '',
+        userUid: profile?.uid ?? null,
+        items: items.map((it) => ({
+          productId: it.productId ?? null,
+          bundleId: it.bundleId ?? null,
+          qty: it.qty,
+          customizationText: formatCustomizationSummary(it),
+          addonIds: it.addons.map((a) => a.id),
+          note: it.note,
+        })),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Gagal membuat pesanan.');
+      if (!result.ok) {
+        setErrorMsg(result.error);
         return;
       }
-      onOrderCreated(data.order as Order);
-    } catch {
-      setErrorMsg('Terjadi kendala koneksi. Silakan coba lagi.');
+      onOrderCreated(result.order);
     } finally {
       setSubmitting(false);
     }
@@ -452,8 +447,7 @@ export const CheckoutView: React.FC<CheckoutViewProps> = ({
           </button>
 
           <p className="text-[11px] text-[#785D47] text-center leading-relaxed">
-            Harga, stok, ongkir, dan diskon divalidasi otomatis oleh server sebelum invoice & resi
-            dicetak.
+            Harga, stok, ongkir, dan diskon divalidasi otomatis sebelum invoice & resi dicetak.
           </p>
         </div>
       </form>

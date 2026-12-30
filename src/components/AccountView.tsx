@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { FileText, LayoutDashboard, LogIn, LogOut, RotateCcw, Save, ShieldCheck, User } from 'lucide-react';
 import type { Order, UserProfile } from '../types.ts';
 import { formatDateTime, formatIDR, ORDER_STATUS_META } from '../lib/constants.ts';
-import { authFetch } from '../lib/firebase.ts';
+import { updateLocalProfile } from '../lib/localStore.ts';
 
 interface AccountViewProps {
   profile: UserProfile | null;
@@ -45,27 +45,25 @@ export const AccountView: React.FC<AccountViewProps> = ({
     }
   }, [profile]);
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!profile) return;
     setSaving(true);
     setMsg('');
-    try {
-      const res = await authFetch('/api/me', {
-        method: 'PUT',
-        body: JSON.stringify({ fullName, phone, address, city, postalCode }),
-      });
-      const data = await res.json();
-      if (res.ok && data.profile) {
-        onProfileUpdated(data.profile as UserProfile);
-        setMsg('Profil dan alamat berhasil disimpan.');
-      } else {
-        setMsg(data.error || 'Gagal menyimpan profil.');
-      }
-    } catch {
-      setMsg('Gagal menghubungi server.');
-    } finally {
-      setSaving(false);
+    const updated = updateLocalProfile(profile.uid, {
+      fullName,
+      phone,
+      address,
+      city,
+      postalCode,
+    });
+    if (updated) {
+      onProfileUpdated(updated);
+      setMsg('Profil dan alamat berhasil disimpan.');
+    } else {
+      setMsg('Gagal menyimpan profil.');
     }
+    setSaving(false);
   };
 
   if (authLoading) {

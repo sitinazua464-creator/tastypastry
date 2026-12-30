@@ -49,7 +49,23 @@ import {
   PAYMENT_METHOD_LABEL,
   PAYMENT_STATUS_LABEL,
 } from '../lib/constants.ts';
-import { authFetch } from '../lib/firebase.ts';
+import {
+  addAdminAddon,
+  addAdminBundle,
+  addAdminPromotion,
+  computeLocalAnalytics,
+  deleteAdminAddon,
+  deleteAdminBundle,
+  deleteAdminProduct,
+  deleteAdminPromotion,
+  getAdminCustomers,
+  getAdminOrders,
+  getAdminPromotions,
+  saveAdminProduct,
+  toggleAdminProductAvailability,
+  toggleAdminPromotion,
+  updateAdminOrder,
+} from '../lib/localStore.ts';
 import { ProductImage } from './ProductImage.tsx';
 
 type AdminTab =
@@ -143,34 +159,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const loadAdminData = useCallback(async () => {
     if (profile?.role !== 'admin') return;
     setLoading(true);
-    try {
-      const [ordRes, custRes, promoRes, anaRes] = await Promise.all([
-        authFetch('/api/admin/orders'),
-        authFetch('/api/admin/customers'),
-        authFetch('/api/admin/promotions'),
-        authFetch('/api/admin/analytics'),
-      ]);
-      if (ordRes.ok) {
-        const d = await ordRes.json();
-        setOrders(d.orders || []);
-      }
-      if (custRes.ok) {
-        const d = await custRes.json();
-        setCustomers(d.customers || []);
-      }
-      if (promoRes.ok) {
-        const d = await promoRes.json();
-        setPromotions(d.promotions || []);
-      }
-      if (anaRes.ok) {
-        const d = await anaRes.json();
-        setAnalytics(d);
-      }
-    } catch (err) {
-      console.error('Failed loading admin data:', err);
-    } finally {
-      setLoading(false);
-    }
+    setOrders(getAdminOrders());
+    setCustomers(getAdminCustomers());
+    setPromotions(getAdminPromotions());
+    setAnalytics(computeLocalAnalytics());
+    setLoading(false);
   }, [profile?.role]);
 
   useEffect(() => {
@@ -249,16 +242,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       trackingUrl?: string;
     },
   ) => {
-    const res = await authFetch(`/api/admin/orders/${orderId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    if (res.ok) {
+    const updated = updateAdminOrder(orderId, patch);
+    if (updated) {
       showNotice('Status pesanan berhasil diperbarui.');
       await loadAdminData();
     } else {
-      const d = await res.json();
-      showNotice(d.error || 'Gagal memperbarui pesanan.');
+      showNotice('Pesanan tidak ditemukan.');
     }
   };
 
@@ -286,41 +275,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     };
 
     const isEdit = Boolean(editingProduct.id);
-    const res = await authFetch(
-      isEdit ? `/api/admin/products/${editingProduct.id}` : '/api/admin/products',
-      {
-        method: isEdit ? 'PUT' : 'POST',
-        body: JSON.stringify(payload),
-      },
-    );
-    if (res.ok) {
-      setEditingProduct(null);
-      await onRefreshCatalog();
-      await loadAdminData();
-      showNotice(isEdit ? 'Menu berhasil diperbarui.' : 'Menu baru berhasil ditambahkan.');
-    } else {
-      const d = await res.json();
-      showNotice(d.error || 'Gagal menyimpan menu.');
-    }
+    saveAdminProduct(editingProduct.id, payload);
+    setEditingProduct(null);
+    await onRefreshCatalog();
+    await loadAdminData();
+    showNotice(isEdit ? 'Menu berhasil diperbarui.' : 'Menu baru berhasil ditambahkan.');
   };
 
   const handleDeleteProduct = async (id: number, name: string) => {
-    const res = await authFetch(`/api/admin/products/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      await onRefreshCatalog();
-      await loadAdminData();
-      showNotice(`Menu "${name}" dihapus.`);
-    }
+    deleteAdminProduct(id);
+    await onRefreshCatalog();
+    await loadAdminData();
+    showNotice(`Menu "${name}" dihapus.`);
   };
 
   const handleToggleProductAvailability = async (p: Product) => {
-    const res = await authFetch(`/api/admin/products/${p.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({ isAvailable: !p.isAvailable }),
-    });
-    if (res.ok) {
+    const updated = toggleAdminProductAvailability(p.id);
+    if (updated) {
       await onRefreshCatalog();
-      showNotice(`${p.name}: ${!p.isAvailable ? 'Tersedia' : 'Sold Out'}.`);
+      showNotice(`${p.name}: ${updated.isAvailable ? 'Tersedia' : 'Sold Out'}.`);
     }
   };
 
@@ -343,69 +316,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleAddAddon = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAddon.name.trim()) return;
-    const res = await authFetch('/api/admin/addons', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: newAddon.name.trim(),
-        categoryScope: newAddon.categoryScope,
-        price: Number(newAddon.price || 0),
-        isAvailable: true,
-      }),
+    addAdminAddon({
+      name: newAddon.name.trim(),
+      categoryScope: newAddon.categoryScope,
+      price: Number(newAddon.price || 0),
+      isAvailable: true,
     });
-    if (res.ok) {
-      setNewAddon({ name: '', categoryScope: 'all', price: '5000' });
-      await onRefreshCatalog();
-      showNotice('Add-on baru ditambahkan.');
-    }
+    setNewAddon({ name: '', categoryScope: 'all', price: '5000' });
+    await onRefreshCatalog();
+    showNotice('Add-on baru ditambahkan.');
   };
 
   const handleAddBundle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newBundle.name.trim()) return;
-    const res = await authFetch('/api/admin/bundles', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: newBundle.name.trim(),
-        description: newBundle.description.trim() || 'Paket hemat Tasty Pastry.',
-        itemsSummary: newBundle.itemsSummary.trim() || 'Kombinasi pilihan menu',
-        originalPrice: Number(newBundle.originalPrice || 60000),
-        bundlePrice: Number(newBundle.bundlePrice || 49000),
-        imageUrl: newBundle.imageUrl,
-        isActive: true,
-      }),
+    addAdminBundle({
+      name: newBundle.name.trim(),
+      description: newBundle.description.trim() || 'Paket hemat Tasty Pastry.',
+      itemsSummary: newBundle.itemsSummary.trim() || 'Kombinasi pilihan menu',
+      originalPrice: Number(newBundle.originalPrice || 60000),
+      bundlePrice: Number(newBundle.bundlePrice || 49000),
+      imageUrl: newBundle.imageUrl,
+      isActive: true,
     });
-    if (res.ok) {
-      setNewBundle({
-        name: '',
-        description: '',
-        itemsSummary: '',
-        originalPrice: '60000',
-        bundlePrice: '49000',
-        imageUrl: IMAGE_PRESETS[0].url,
-      });
-      await onRefreshCatalog();
-      showNotice('Paket bundling baru ditambahkan.');
-    }
+    setNewBundle({
+      name: '',
+      description: '',
+      itemsSummary: '',
+      originalPrice: '60000',
+      bundlePrice: '49000',
+      imageUrl: IMAGE_PRESETS[0].url,
+    });
+    await onRefreshCatalog();
+    showNotice('Paket bundling baru ditambahkan.');
   };
 
   const handleAddPromo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPromo.code.trim()) return;
-    const res = await authFetch('/api/admin/promotions', {
-      method: 'POST',
-      body: JSON.stringify({
-        code: newPromo.code.trim().toUpperCase(),
-        title: newPromo.title.trim() || 'Promo Spesial Tasty Pastry',
-        discountType: newPromo.discountType,
-        discountValue: Number(newPromo.discountValue || 0),
-        minPurchase: Number(newPromo.minPurchase || 0),
-        maxDiscount: Number(newPromo.maxDiscount || 0),
-        validFrom: '2026-01-01',
-        validUntil: newPromo.validUntil,
-        isActive: true,
-      }),
+    const result = addAdminPromotion({
+      code: newPromo.code.trim().toUpperCase(),
+      title: newPromo.title.trim() || 'Promo Spesial Tasty Pastry',
+      discountType: newPromo.discountType,
+      discountValue: Number(newPromo.discountValue || 0),
+      minPurchase: Number(newPromo.minPurchase || 0),
+      maxDiscount: Number(newPromo.maxDiscount || 0),
+      validFrom: '2026-01-01',
+      validUntil: newPromo.validUntil,
+      isActive: true,
     });
-    if (res.ok) {
+    if (result.ok) {
       setNewPromo({
         code: '',
         title: '',
@@ -419,8 +379,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await onRefreshCatalog();
       showNotice('Kode voucher berhasil dibuat.');
     } else {
-      const d = await res.json();
-      showNotice(d.error || 'Gagal membuat voucher.');
+      showNotice(result.error);
     }
   };
 
@@ -1051,7 +1010,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                     <button
                       onClick={async () => {
-                        await authFetch(`/api/admin/addons/${a.id}`, { method: 'DELETE' });
+                        deleteAdminAddon(a.id);
                         await onRefreshCatalog();
                         showNotice('Add-on dihapus.');
                       }}
@@ -1125,7 +1084,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
                     <button
                       onClick={async () => {
-                        await authFetch(`/api/admin/bundles/${b.id}`, { method: 'DELETE' });
+                        deleteAdminBundle(b.id);
                         await onRefreshCatalog();
                         showNotice('Bundling dihapus.');
                       }}
@@ -1306,10 +1265,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <td className="py-3 px-4">
                         <button
                           onClick={async () => {
-                            await authFetch(`/api/admin/promotions/${pr.id}`, {
-                              method: 'PUT',
-                              body: JSON.stringify({ isActive: !pr.isActive }),
-                            });
+                            toggleAdminPromotion(pr.id);
                             await loadAdminData();
                             await onRefreshCatalog();
                           }}
@@ -1325,7 +1281,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <td className="py-3 px-4 text-right">
                         <button
                           onClick={async () => {
-                            await authFetch(`/api/admin/promotions/${pr.id}`, { method: 'DELETE' });
+                            deleteAdminPromotion(pr.id);
                             await loadAdminData();
                             await onRefreshCatalog();
                           }}

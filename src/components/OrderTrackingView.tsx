@@ -9,7 +9,7 @@ import {
   PAYMENT_METHOD_LABEL,
   PAYMENT_STATUS_LABEL,
 } from '../lib/constants.ts';
-import { authFetch } from '../lib/firebase.ts';
+import { trackLocalOrder } from '../lib/localStore.ts';
 
 interface OrderTrackingViewProps {
   myOrders: Order[];
@@ -48,25 +48,19 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
   const [searchError, setSearchError] = useState('');
   const [trackedOrder, setTrackedOrder] = useState<Order | null>(null);
 
-  const handleSearch = async (e: React.FormEvent) => {
+  const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     if (!query.trim()) return;
     setSearching(true);
     setSearchError('');
-    try {
-      const res = await authFetch(`/api/orders/track?code=${encodeURIComponent(query.trim())}`);
-      const data = await res.json();
-      if (!res.ok) {
-        setSearchError(data.error || 'Pesanan tidak ditemukan.');
-        setTrackedOrder(null);
-        return;
-      }
-      setTrackedOrder(data.order as Order);
-    } catch {
-      setSearchError('Gagal menghubungi server. Silakan coba lagi.');
-    } finally {
-      setSearching(false);
+    const found = trackLocalOrder(query.trim());
+    if (!found) {
+      setSearchError('Pesanan tidak ditemukan. Pastikan nomor invoice atau resi sudah benar.');
+      setTrackedOrder(null);
+    } else {
+      setTrackedOrder(found);
     }
+    setSearching(false);
   };
 
   const combinedOrders = [...myOrders];

@@ -29,7 +29,16 @@ import type {
   UserProfile,
 } from './types.ts';
 import { formatIDR, IMAGES, STORE_INFO } from './lib/constants.ts';
-import { auth, authFetch, logOut, signInWithGoogle } from './lib/firebase.ts';
+import { auth, logOut, signInWithGoogle } from './lib/firebase.ts';
+import {
+  getLocalCatalog,
+  getLocalMyOrders,
+  getOrCreateLocalProfile,
+  LOCAL_STORE_EVENT,
+  LOCAL_STORE_KEY,
+  refreshStateFromStorage,
+  validateLocalPromotion,
+} from './lib/localStore.ts';
 import { Navbar, type ActivePage } from './components/Navbar.tsx';
 import { ProductImage } from './components/ProductImage.tsx';
 import { ProductDetailModal } from './components/ProductDetailModal.tsx';
@@ -43,15 +52,16 @@ import { InvoiceModal } from './components/InvoiceModal.tsx';
 const CART_STORAGE_KEY = 'tasty_pastry_cart_v1';
 
 export default function App() {
+  const initialCatalog = useMemo(() => getLocalCatalog(), []);
   const [activePage, setActivePage] = useState<ActivePage>('home');
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [addons, setAddons] = useState<Addon[]>([]);
-  const [bundles, setBundles] = useState<Bundle[]>([]);
-  const [reviews, setReviews] = useState<Review[]>([]);
-  const [activePromotions, setActivePromotions] = useState<Promotion[]>([]);
-  const [loadingCatalog, setLoadingCatalog] = useState(true);
-  const [catalogError, setCatalogError] = useState('');
+  const [categories, setCategories] = useState<Category[]>(initialCatalog.categories);
+  const [products, setProducts] = useState<Product[]>(initialCatalog.products);
+  const [addons, setAddons] = useState<Addon[]>(initialCatalog.addons);
+  const [bundles, setBundles] = useState<Bundle[]>(initialCatalog.bundles);
+  const [reviews, setReviews] = useState<Review[]>(initialCatalog.reviews);
+  const [activePromotions, setActivePromotions] = useState<Promotion[]>(
+    initialCatalog.activePromotions,
+  );
 
   // Auth & Profile
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -107,88 +117,72 @@ export default function App() {
   }, [cart]);
 
   const loadCatalog = useCallback(async () => {
-    try {
-      const res = await fetch('/api/catalog');
-      const data = await res.json();
-      if (!res.ok) {
-        setCatalogError(data.error || 'Gagal memuat katalog.');
-        return;
-      }
-      setCategories(data.categories || []);
-      setProducts(data.products || []);
-      setAddons(data.addons || []);
-      setBundles(data.bundles || []);
-      setReviews(data.reviews || []);
-      setActivePromotions(data.activePromotions || []);
-      setCatalogError('');
-    } catch {
-      setCatalogError('Koneksi ke server terputus. Silakan muat ulang halaman.');
-    } finally {
-      setLoadingCatalog(false);
-    }
+    const data = getLocalCatalog();
+    setCategories(data.categories);
+    setProducts(data.products);
+    setAddons(data.addons);
+    setBundles(data.bundles);
+    setReviews(data.reviews);
+    setActivePromotions(data.activePromotions);
   }, []);
 
   const loadMyOrders = useCallback(async () => {
-    if (!auth.currentUser) {
+    const uid = auth.currentUser?.uid;
+    if (!uid) {
       setMyOrders([]);
       return;
     }
+    setMyOrders(getLocalMyOrders(uid));
+  }, []);
+
+  // Listen to Firebase Auth state and sync profile locally
+  useEffect(() => {
     try {
-      const res = await authFetch('/api/orders/my');
-      if (res.ok) {
-        const d = await res.json();
-        setMyOrders(d.orders || []);
-      }
+      const unsub = onAuthStateChanged(auth, (user) => {
+        if (!user) {
+          setProfile(null);
+          setMyOrders([]);
+          setAuthLoading(false);
+          return;
+        }
+        const localProf = getOrCreateLocalProfile({
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+        });
+        setProfile(localProf);
+        setMyOrders(getLocalMyOrders(user.uid));
+        setAuthLoading(false);
+      });
+      return () => unsub();
     } catch {
-      // silent retry on next action
+      setAuthLoading(false);
+      return undefined;
     }
   }, []);
 
+  // Sync Customer Side & Admin Side instantaneously in local browser + across tabs
   useEffect(() => {
-    loadCatalog();
-  }, [loadCatalog]);
-
-  // Listen to Firebase Auth state
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      if (!user) {
-        setProfile(null);
-        setMyOrders([]);
-        setAuthLoading(false);
-        return;
-      }
-      try {
-        const res = await authFetch('/api/me');
-        if (res.ok) {
-          const d = await res.json();
-          setProfile(d.profile as UserProfile);
-          await loadMyOrders();
-        }
-      } catch (err) {
-        console.error('Failed loading user profile:', err);
-      } finally {
-        setAuthLoading(false);
-      }
-    });
-    return () => unsub();
-  }, [loadMyOrders]);
-
-  // Real-time SSE sync between Customer Side & Admin Side
-  useEffect(() => {
-    const es = new EventSource('/api/events');
-    es.addEventListener('catalog_updated', () => {
+    const handleLocalUpdate = () => {
       loadCatalog();
-    });
-    es.addEventListener('order_created', () => {
       setRefreshSignal((s) => s + 1);
-      if (auth.currentUser) loadMyOrders();
-    });
-    es.addEventListener('order_updated', () => {
-      setRefreshSignal((s) => s + 1);
-      if (auth.currentUser) loadMyOrders();
-    });
-    return () => es.close();
-  }, [loadCatalog, loadMyOrders]);
+      if (auth.currentUser?.uid) {
+        setMyOrders(getLocalMyOrders(auth.currentUser.uid));
+      }
+    };
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === LOCAL_STORE_KEY) {
+        refreshStateFromStorage();
+        handleLocalUpdate();
+      }
+    };
+    window.addEventListener(LOCAL_STORE_EVENT, handleLocalUpdate);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener(LOCAL_STORE_EVENT, handleLocalUpdate);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [loadCatalog]);
 
   const handleSignIn = async () => {
     try {
@@ -326,23 +320,18 @@ export default function App() {
 
   const handleApplyPromo = async (code: string) => {
     setPromoError('');
-    const res = await fetch('/api/promotions/validate', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code, subtotal: cartSubtotal }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
+    const result = validateLocalPromotion(code, cartSubtotal);
+    if (!result.ok) {
       setPromoCode('');
       setPromoTitle('');
       setDiscountAmount(0);
-      setPromoError(data.error || 'Voucher tidak dapat digunakan.');
+      setPromoError(result.error);
       return;
     }
-    setPromoCode(data.code);
-    setPromoTitle(data.title);
-    setDiscountAmount(data.discountAmount);
-    showToast(`Voucher ${data.code} diterapkan.`);
+    setPromoCode(result.code);
+    setPromoTitle(result.title);
+    setDiscountAmount(result.discountAmount);
+    showToast(`Voucher ${result.code} diterapkan.`);
   };
 
   const handleOrderCreated = (order: Order) => {
@@ -518,13 +507,6 @@ export default function App() {
       />
 
       <main className="flex-1">
-        {catalogError && activePage !== 'admin' && (
-          <div className="max-w-7xl mx-auto px-4 pt-6">
-            <div className="p-4 rounded-xl bg-[#F8E7E7] border border-[#E5C1C1] text-xs text-[#8E2F2F]">
-              {catalogError}
-            </div>
-          </div>
-        )}
 
         {/* ================= HOME ================= */}
         {activePage === 'home' && (
@@ -629,20 +611,9 @@ export default function App() {
                 </button>
               </div>
 
-              {loadingCatalog ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {[1, 2, 3].map((i) => (
-                    <div
-                      key={i}
-                      className="h-80 rounded-2xl bg-[#EDE0D4]/60 animate-pulse"
-                    />
-                  ))}
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {bestSellers.map(renderProductCard)}
-                </div>
-              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                {bestSellers.map(renderProductCard)}
+              </div>
             </section>
 
             {/* 2b. Bundling Pairing Highlight */}
