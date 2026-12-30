@@ -1,0 +1,6 @@
+{
+  "name": "TASTY PASTRY",
+  "description": "Artisan cafe, bakery, dan pastry modern — pemesanan online, kustomisasi menu, pelacakan pesanan real-time, dashboard admin, serta cetak invoice & resi PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
