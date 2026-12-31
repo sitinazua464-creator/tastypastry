@@ -29,7 +29,17 @@ import type {
   UserProfile,
 } from './types.ts';
 import { formatIDR, IMAGES, STORE_INFO } from './lib/constants.ts';
-import { auth, logOut, signInWithGoogle } from './lib/firebase.ts';
+import {
+  auth,
+  completeGoogleRedirectSignIn,
+  getFriendlyAuthError,
+  logOut,
+  registerWithEmail,
+  requestPasswordReset,
+  signInWithEmail,
+  signInWithGoogle,
+  type FriendlyAuthError,
+} from './lib/firebase.ts';
 import {
   getLocalCatalog,
   getLocalMyOrders,
@@ -51,9 +61,41 @@ import { InvoiceModal } from './components/InvoiceModal.tsx';
 
 const CART_STORAGE_KEY = 'tasty_pastry_cart_v1';
 
+const PAGE_TO_PATH: Record<ActivePage, string> = {
+  home: '/',
+  menu: '/menu',
+  bundles: '/bundling',
+  tracking: '/lacak',
+  account: '/akun',
+  checkout: '/checkout',
+  admin: '/admin',
+};
+
+function resolvePageFromPath(pathname: string): ActivePage {
+  const clean = (pathname || '/').toLowerCase().replace(/\/+$/, '') || '/';
+  if (clean === '/menu') return 'menu';
+  if (clean === '/bundling' || clean === '/bundles' || clean === '/promo') return 'bundles';
+  if (clean === '/lacak' || clean === '/tracking' || clean === '/track') return 'tracking';
+  if (
+    clean === '/akun' ||
+    clean === '/account' ||
+    clean === '/login' ||
+    clean === '/register' ||
+    clean === '/masuk' ||
+    clean === '/daftar'
+  ) {
+    return 'account';
+  }
+  if (clean === '/checkout') return 'checkout';
+  if (clean === '/admin' || clean.startsWith('/admin/')) return 'admin';
+  return 'home';
+}
+
 export default function App() {
   const initialCatalog = useMemo(() => getLocalCatalog(), []);
-  const [activePage, setActivePage] = useState<ActivePage>('home');
+  const [activePage, setActivePage] = useState<ActivePage>(() =>
+    typeof window !== 'undefined' ? resolvePageFromPath(window.location.pathname) : 'home',
+  );
   const [categories, setCategories] = useState<Category[]>(initialCatalog.categories);
   const [products, setProducts] = useState<Product[]>(initialCatalog.products);
   const [addons, setAddons] = useState<Addon[]>(initialCatalog.addons);
@@ -66,6 +108,9 @@ export default function App() {
   // Auth & Profile
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<FriendlyAuthError | null>(null);
+  const [authNotice, setAuthNotice] = useState('');
   const [myOrders, setMyOrders] = useState<Order[]>([]);
   const [recentGuestOrders, setRecentGuestOrders] = useState<Order[]>([]);
 
@@ -126,16 +171,81 @@ export default function App() {
     setActivePromotions(data.activePromotions);
   }, []);
 
+  const syncUrlToPage = useCallback((page: ActivePage, replace = false) => {
+    if (typeof window === 'undefined') return;
+    const targetPath = PAGE_TO_PATH[page] || '/';
+    if (window.location.pathname !== targetPath) {
+      if (replace) {
+        window.history.replaceState({ page }, '', targetPath);
+      } else {
+        window.history.pushState({ page }, '', targetPath);
+      }
+    }
+  }, []);
+
+  // Keep React state synced with browser back/forward navigation
+  useEffect(() => {
+    const onPopState = () => {
+      setActivePage(resolvePageFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const loadMyOrders = useCallback(async () => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) {
+    const current = auth.currentUser;
+    if (!current) {
       setMyOrders([]);
       return;
     }
-    setMyOrders(getLocalMyOrders(uid));
+    setMyOrders(getLocalMyOrders(current.uid, current.email));
   }, []);
 
-  // Listen to Firebase Auth state and sync profile locally
+  const handleAuthSuccessRedirect = useCallback(
+    (localProf: UserProfile) => {
+      const currentPath =
+        typeof window !== 'undefined' ? resolvePageFromPath(window.location.pathname) : 'home';
+      if (localProf.role === 'admin' && currentPath === 'admin') {
+        setActivePage('admin');
+        syncUrlToPage('admin', true);
+        return;
+      }
+      setActivePage('account');
+      syncUrlToPage('account', true);
+    },
+    [syncUrlToPage],
+  );
+
+  // Handle Google OAuth redirect callback (when popup fallback or redirect flow was used)
+  useEffect(() => {
+    let active = true;
+    completeGoogleRedirectSignIn()
+      .then((result) => {
+        if (!active || !result?.user) return;
+        const localProf = getOrCreateLocalProfile({
+          uid: result.user.uid,
+          email: result.user.email,
+          displayName: result.user.displayName,
+        });
+        setProfile(localProf);
+        setMyOrders(getLocalMyOrders(result.user.uid, result.user.email));
+        setAuthError(null);
+        setAuthNotice('');
+        handleAuthSuccessRedirect(localProf);
+        showToast(`Selamat datang, ${localProf.fullName}.`);
+      })
+      .catch((err) => {
+        if (!active) return;
+        const friendly = getFriendlyAuthError(err);
+        setAuthError(friendly);
+        showToast(friendly.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [handleAuthSuccessRedirect, showToast]);
+
+  // Listen to Firebase Auth state and auto-provision profile locally (role = 'customer' by default)
   useEffect(() => {
     try {
       const unsub = onAuthStateChanged(auth, (user) => {
@@ -151,11 +261,12 @@ export default function App() {
           displayName: user.displayName,
         });
         setProfile(localProf);
-        setMyOrders(getLocalMyOrders(user.uid));
+        setMyOrders(getLocalMyOrders(user.uid, user.email));
         setAuthLoading(false);
       });
       return () => unsub();
-    } catch {
+    } catch (err) {
+      setAuthError(getFriendlyAuthError(err));
       setAuthLoading(false);
       return undefined;
     }
@@ -166,8 +277,9 @@ export default function App() {
     const handleLocalUpdate = () => {
       loadCatalog();
       setRefreshSignal((s) => s + 1);
-      if (auth.currentUser?.uid) {
-        setMyOrders(getLocalMyOrders(auth.currentUser.uid));
+      const current = auth.currentUser;
+      if (current?.uid) {
+        setMyOrders(getLocalMyOrders(current.uid, current.email));
       }
     };
     const handleStorage = (e: StorageEvent) => {
@@ -184,20 +296,133 @@ export default function App() {
     };
   }, [loadCatalog]);
 
-  const handleSignIn = async () => {
+  const handleClearAuthFeedback = useCallback(() => {
+    setAuthError(null);
+    setAuthNotice('');
+  }, []);
+
+  const handleSignInGoogle = async (useRedirect = false) => {
+    setAuthError(null);
+    setAuthNotice('');
+    setAuthBusy(true);
     try {
-      await signInWithGoogle();
-      showToast('Berhasil masuk ke Tasty Pastry.');
-    } catch {
-      showToast('Login dibatalkan atau gagal.');
+      const res = await signInWithGoogle({ useRedirect });
+      if (res.redirected) {
+        setAuthNotice('Mengalihkan Anda ke halaman login Google...');
+        return;
+      }
+      const user = res.credential?.user;
+      if (user) {
+        const localProf = getOrCreateLocalProfile({
+          uid: user.uid,
+          email: user.email,
+          displayName: user.displayName,
+        });
+        setProfile(localProf);
+        setMyOrders(getLocalMyOrders(user.uid, user.email));
+        handleAuthSuccessRedirect(localProf);
+        showToast(`Selamat datang, ${localProf.fullName}.`);
+      }
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthError(friendly);
+      setActivePage('account');
+      syncUrlToPage('account', true);
+      showToast(friendly.message);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignInEmail = async (email: string, password: string): Promise<boolean> => {
+    setAuthError(null);
+    setAuthNotice('');
+    setAuthBusy(true);
+    try {
+      const credential = await signInWithEmail(email, password);
+      const user = credential.user;
+      const localProf = getOrCreateLocalProfile({
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+      });
+      setProfile(localProf);
+      setMyOrders(getLocalMyOrders(user.uid, user.email));
+      handleAuthSuccessRedirect(localProf);
+      showToast(`Selamat datang kembali, ${localProf.fullName}.`);
+      return true;
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthError(friendly);
+      return false;
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleRegisterEmail = async (
+    fullName: string,
+    email: string,
+    password: string,
+  ): Promise<boolean> => {
+    setAuthError(null);
+    setAuthNotice('');
+    setAuthBusy(true);
+    try {
+      const credential = await registerWithEmail(fullName, email, password);
+      const user = credential.user;
+      const localProf = getOrCreateLocalProfile({
+        uid: user.uid,
+        email: user.email,
+        displayName: fullName,
+      });
+      setProfile(localProf);
+      setMyOrders(getLocalMyOrders(user.uid, user.email));
+      handleAuthSuccessRedirect(localProf);
+      showToast(`Akun berhasil dibuat. Halo, ${localProf.fullName}!`);
+      return true;
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthError(friendly);
+      return false;
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleResetPassword = async (email: string): Promise<boolean> => {
+    setAuthError(null);
+    setAuthNotice('');
+    setAuthBusy(true);
+    try {
+      await requestPasswordReset(email);
+      setAuthNotice(
+        `Tautan reset kata sandi telah dikirim ke ${email}. Periksa kotak masuk atau folder spam Anda.`,
+      );
+      return true;
+    } catch (err) {
+      const friendly = getFriendlyAuthError(err);
+      setAuthError(friendly);
+      return false;
+    } finally {
+      setAuthBusy(false);
     }
   };
 
   const handleSignOut = async () => {
-    await logOut();
+    try {
+      await logOut();
+    } catch {
+      // ensure local UI signs out cleanly even if remote revoke fails
+    }
     setProfile(null);
     setMyOrders([]);
-    if (activePage === 'admin') setActivePage('home');
+    setAuthError(null);
+    setAuthNotice('');
+    if (activePage === 'admin') {
+      setActivePage('home');
+      syncUrlToPage('home', true);
+    }
     showToast('Anda telah keluar dari akun.');
   };
 
@@ -367,6 +592,7 @@ export default function App() {
 
   const navigate = (page: ActivePage) => {
     setActivePage(page);
+    syncUrlToPage(page);
     setCartOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1070,12 +1296,21 @@ export default function App() {
             profile={profile}
             myOrders={myOrders}
             authLoading={authLoading}
-            onSignIn={handleSignIn}
+            authBusy={authBusy}
+            authError={authError}
+            authNotice={authNotice}
+            onClearAuthFeedback={handleClearAuthFeedback}
+            onSignInGoogle={handleSignInGoogle}
+            onSignInEmail={handleSignInEmail}
+            onRegisterEmail={handleRegisterEmail}
+            onResetPassword={handleResetPassword}
             onSignOut={handleSignOut}
             onProfileUpdated={(p) => setProfile(p)}
             onOpenInvoice={(o) => setInvoiceOrder(o)}
             onReorder={handleReorder}
             onOpenAdmin={() => navigate('admin')}
+            onOpenTracking={() => navigate('tracking')}
+            onOpenMenu={() => navigate('menu')}
           />
         )}
 
@@ -1090,7 +1325,8 @@ export default function App() {
             onRefreshCatalog={loadCatalog}
             onOpenInvoice={(o) => setInvoiceOrder(o)}
             onExitAdmin={() => navigate('home')}
-            onSignIn={handleSignIn}
+            onOpenAccount={() => navigate('account')}
+            onSignIn={() => handleSignInGoogle(false)}
             refreshSignal={refreshSignal}
           />
         )}

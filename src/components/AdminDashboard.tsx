@@ -86,6 +86,7 @@ interface AdminDashboardProps {
   onRefreshCatalog: () => Promise<void>;
   onOpenInvoice: (order: Order) => void;
   onExitAdmin: () => void;
+  onOpenAccount: () => void;
   onSignIn: () => Promise<void>;
   refreshSignal: number;
 }
@@ -99,6 +100,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onRefreshCatalog,
   onOpenInvoice,
   onExitAdmin,
+  onOpenAccount,
   onSignIn,
   refreshSignal,
 }) => {
@@ -199,27 +201,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
   }, [customers, custSearch]);
 
-  // Access guard
+  // Role-based access guard: only role === 'admin' may open /admin
   if (!profile || profile.role !== 'admin') {
     return (
       <section className="max-w-xl mx-auto px-4 py-20">
         <div className="bg-[#FFFDFB] border border-[#E4D5C7] rounded-2xl p-8 text-center soft-warm-shadow space-y-4">
           <h1 className="font-display text-2xl font-semibold text-[#4A3525]">
-            Akses Khusus Admin Tasty Pastry
+            {profile ? 'Akses Ditolak — Khusus Admin' : 'Akses Khusus Admin Tasty Pastry'}
           </h1>
           <p className="text-sm text-[#785D47] leading-relaxed">
             {profile
-              ? `Akun ${profile.email} terdaftar sebagai Pelanggan. Silakan masuk dengan akun Admin untuk mengelola menu, dapur, dan laporan penjualan.`
-              : 'Silakan masuk menggunakan akun Google Admin untuk mengakses Dashboard Manajemen Toko, Dapur/Barista, dan Laporan.'}
+              ? `Akun ${profile.email} terdaftar sebagai Pelanggan (customer). Halaman /admin hanya dapat diakses oleh akun pengelola toko.`
+              : 'Silakan masuk menggunakan akun Admin untuk mengelola menu, dapur/barista, dan laporan penjualan.'}
           </p>
           <div className="flex flex-wrap justify-center gap-3 pt-2">
-            {!profile && (
+            {profile ? (
               <button
-                onClick={onSignIn}
+                onClick={onOpenAccount}
                 className="px-5 py-2.5 rounded-xl bg-[#4A3525] text-[#FFFDFB] text-xs font-medium hover:bg-[#9C6644] cursor-pointer"
               >
-                Masuk sebagai Admin
+                Kembali ke Profil Saya
               </button>
+            ) : (
+              <>
+                <button
+                  onClick={onSignIn}
+                  className="px-5 py-2.5 rounded-xl bg-[#4A3525] text-[#FFFDFB] text-xs font-medium hover:bg-[#9C6644] cursor-pointer"
+                >
+                  Masuk Admin dengan Google
+                </button>
+                <button
+                  onClick={onOpenAccount}
+                  className="px-5 py-2.5 rounded-xl border border-[#DDB892] text-[#4A3525] text-xs font-medium hover:bg-[#EDE0D4] cursor-pointer"
+                >
+                  Masuk via Email & Sandi
+                </button>
+              </>
             )}
             <button
               onClick={onExitAdmin}

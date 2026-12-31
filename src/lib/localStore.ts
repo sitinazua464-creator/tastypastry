@@ -28,7 +28,12 @@ import { DELIVERY_FEE, FREE_DELIVERY_THRESHOLD, SERVICE_FEE_DINE_IN } from './co
 
 export const LOCAL_STORE_KEY = 'tasty_pastry_store_v2';
 export const LOCAL_STORE_EVENT = 'tasty_pastry_store_updated';
-const ADMIN_EMAIL = 'sitinazua464@gmail.com';
+const ADMIN_EMAILS = new Set(['sitinazua464@gmail.com']);
+
+export function isAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return ADMIN_EMAILS.has(email.trim().toLowerCase());
+}
 
 interface LocalStoreState {
   categories: Category[];
@@ -436,10 +441,15 @@ export function createLocalOrder(
   return { ok: true, order: newOrder };
 }
 
-export function getLocalMyOrders(uid: string): Order[] {
+export function getLocalMyOrders(uid: string, email?: string | null): Order[] {
   const state = readState();
+  const normEmail = (email || '').trim().toLowerCase();
   return [...state.orders]
-    .filter((o) => o.userUid === uid)
+    .filter(
+      (o) =>
+        o.userUid === uid ||
+        (Boolean(normEmail) && o.customerEmail.trim().toLowerCase() === normEmail),
+    )
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
@@ -457,6 +467,10 @@ export function trackLocalOrder(codeRaw: string): Order | null {
   );
 }
 
+/**
+ * Auto-provision a profile for every authenticated user.
+ * Defaults strictly to role = 'customer' unless email is registered as admin.
+ */
 export function getOrCreateLocalProfile(user: {
   uid: string;
   email?: string | null;
@@ -464,13 +478,24 @@ export function getOrCreateLocalProfile(user: {
 }): UserProfile {
   const state = readState();
   const email = (user.email || '').trim();
-  const isAdmin = email.toLowerCase() === ADMIN_EMAIL;
+  const emailLower = email.toLowerCase();
+  const isAdmin = isAdminEmail(emailLower);
+
   const existing = state.profiles.find(
-    (p) => p.uid === user.uid || (email && p.email.toLowerCase() === email.toLowerCase()),
+    (p) => p.uid === user.uid || (Boolean(emailLower) && p.email.toLowerCase() === emailLower),
   );
+
   if (existing) {
-    if (isAdmin && existing.role !== 'admin') {
-      const updated: UserProfile = { ...existing, uid: user.uid, role: 'admin' };
+    const resolvedRole: 'admin' | 'customer' = isAdmin ? 'admin' : 'customer';
+    const nextName = existing.fullName || user.displayName?.trim() || email.split('@')[0] || 'Pelanggan';
+    if (existing.uid !== user.uid || existing.role !== resolvedRole || existing.fullName !== nextName) {
+      const updated: UserProfile = {
+        ...existing,
+        uid: user.uid,
+        email: email || existing.email,
+        fullName: nextName,
+        role: resolvedRole,
+      };
       writeState({
         ...state,
         profiles: state.profiles.map((p) => (p.id === existing.id ? updated : p)),
@@ -479,11 +504,12 @@ export function getOrCreateLocalProfile(user: {
     }
     return existing;
   }
+
   const newProfile: UserProfile = {
     id: nextId(state.profiles),
     uid: user.uid,
     email,
-    fullName: user.displayName || email.split('@')[0] || 'Pelanggan',
+    fullName: user.displayName?.trim() || email.split('@')[0] || 'Pelanggan',
     phone: '',
     address: '',
     city: 'Jakarta Selatan',
